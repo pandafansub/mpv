@@ -54,6 +54,9 @@ local opts = {
     -- Save into the external subtitle file itself instead of a .edited copy.
     save_in_place = false,
     ffmpeg_path = "ffmpeg",
+    -- Text appended to a line by Alt+k (script-binding
+    -- sub_editor/mark-review), to find lines to check again later.
+    review_mark = "[ REVISAR DEPOIS ]",
 }
 options.read_options(opts, "sub_editor")
 
@@ -61,6 +64,7 @@ local editor = nil       -- state of the open editor, nil when closed
 local edits = {}         -- confirmed edits not yet written to a file
 local on_edit            -- called with the track after each confirmed edit
 local delete_line        -- deletes the line being edited
+local mark_review_in_editor -- marks the edited line for review and applies it
 local bg_overlay = mp.create_osd_overlay("ass-events")
 local text_overlay = mp.create_osd_overlay("ass-events")
 local measure_overlay = mp.create_osd_overlay("ass-events")
@@ -1153,6 +1157,7 @@ main_menu_items = function()
         end}
     end
     items[#items + 1] = {}
+    items[#items + 1] = {"Marcar para revisar", "Alt+K", mark_review_in_editor}
     items[#items + 1] = {"Excluir linha", "", function(m)
         show_menu({
             {"Excluir esta linha?", ""},
@@ -1394,28 +1399,33 @@ local function load_event(pos)
     editor.undo, editor.redo = {}, {}
 end
 
+-- Sets the text (and the style, if new_style is given) of the event ev of the
+-- primary subtitle track, and records the edit for saving. Returns true on
+-- success.
+local function apply_edit(ev, text, new_style, track)
+    local _, err = mp.command_native({"sub-edit", ev.index, text, "primary",
+                                      new_style or ""})
+    if err then
+        mp.osd_message("Não foi possível editar a legenda: " .. err)
+        return false
+    end
+    edits[#edits + 1] = {
+        layer = ev.layer, start = ev.start, stop = ev.stop,
+        old = ev.text, new = text, new_style = new_style, track = track,
+    }
+    return true
+end
+
 confirm = function()
     local ev = editor.events[editor.event_pos]
     local new_style = editor.style ~= ev.style and editor.style or nil
-    if editor.text ~= ev.text or new_style then
-        local _, err = mp.command_native({"sub-edit", ev.index, editor.text,
-                                          "primary", new_style or ""})
-        if err then
-            mp.osd_message("Não foi possível editar a legenda: " ..
-                           (err or "erro desconhecido"))
-        else
-            edits[#edits + 1] = {
-                layer = ev.layer, start = ev.start, stop = ev.stop,
-                old = ev.text, new = editor.text, new_style = new_style,
-                track = editor.track,
-            }
-            local track = editor.track
-            close_editor()
-            on_edit(track)
-            return
-        end
-    end
+    local track = editor.track
+    local changed = (editor.text ~= ev.text or new_style) and
+                    apply_edit(ev, editor.text, new_style, track)
     close_editor()
+    if changed then
+        on_edit(track)
+    end
 end
 
 delete_line = function()
@@ -1441,6 +1451,21 @@ local function next_event()
     end
 end
 
+-- Text with the review mark appended, or nil if it already has it.
+local function with_review_mark(text)
+    if text:find(opts.review_mark, 1, true) then
+        return nil
+    end
+    return text:gsub("%s+$", "") .. " " .. opts.review_mark
+end
+
+-- Appends the review mark to the text being edited and applies the edit,
+-- like Enter.
+mark_review_in_editor = function()
+    editor.text = with_review_mark(editor.text) or editor.text
+    confirm()
+end
+
 local bindings = {
     {"ENTER", function() if not menu_key("ENTER") then confirm() end end},
     {"KP_ENTER", function() if not menu_key("ENTER") then confirm() end end},
@@ -1454,6 +1479,7 @@ local bindings = {
         end
     end},
     {"TAB", next_event},
+    {"Alt+k", mark_review_in_editor},
     {"BS", function() backspace(false) end},
     {"Ctrl+BS", function() backspace(true) end},
     {"DEL", function() delete_forward(false) end},
@@ -1701,6 +1727,53 @@ end)
 
 mp.add_key_binding(nil, "edit", function()
     open_editor()
+end)
+
+-- Position (in current_events()) of the event drawn closest to the mouse, or
+-- the preferred event if the mouse isn't over the window or the player can't
+-- tell where the events are drawn.
+local function event_near_mouse(events)
+    local m = mp.get_property_native("mouse-pos")
+    local rects = event_rects()
+    if not (m and m.hover and rects) then
+        return preferred_event(events)
+    end
+    local best, best_d
+    for i, r in ipairs(rects) do
+        if events[i] and r.x0 then
+            local dx = math.max(r.x0 - m.x, 0, m.x - r.x1)
+            local dy = math.max(r.y0 - m.y, 0, m.y - r.y1)
+            local d = dx * dx + dy * dy
+            if not best or d < best_d then
+                best, best_d = i, d
+            end
+        end
+    end
+    return best or preferred_event(events)
+end
+
+-- Appends the review mark to the line closest to the mouse without opening
+-- the editor.
+mp.add_key_binding("Alt+k", "mark-review", function()
+    if editor then
+        mark_review_in_editor()
+        return
+    end
+    local events = current_events()
+    if #events == 0 then
+        mp.osd_message("Nenhuma legenda na tela.")
+        return
+    end
+    local ev = events[event_near_mouse(events)]
+    local text = with_review_mark(ev.text)
+    if not text then
+        mp.osd_message("A linha já está marcada para revisar.")
+        return
+    end
+    local track = mp.get_property_native("current-tracks/sub")
+    if apply_edit(ev, text, nil, track) then
+        on_edit(track)
+    end
 end)
 
 mp.observe_property("osd-dimensions", "native", function()

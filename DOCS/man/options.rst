@@ -1148,6 +1148,12 @@ Program Behavior
     small ``{…}`` marker that the cursor skips and deleting text keeps.
     ``Ctrl+T`` switches to showing the raw text with all tags.
 
+    ``Alt+K`` (``script-binding sub_editor/mark-review``) appends
+    ``[ REVISAR DEPOIS ]`` to the end of the shown line closest to the mouse,
+    so it can be found again later. In the text box, ``Alt+K`` or the
+    "Marcar para revisar" menu item appends it to the edited text and applies
+    the edit. The text is set with the ``review_mark`` script option.
+
     Every confirmed edit is saved to ``<name>.edited.<ext>`` next to the
     subtitle file (ASS and SRT). Embedded tracks are first extracted with
     ffmpeg to ``<video>.edited.<ext>``. When a video is opened and an
@@ -1161,7 +1167,11 @@ Program Behavior
     track in a panel on the right (default: yes). It's toggled by tapping
     ``Alt`` twice (``ALT_TAP``), or with ``script-binding sub_list/toggle``.
     Lines are shown without tags and line breaks; clicking one seeks to it.
-    The video is shrunk to the left of the panel while it's open. Configured
+    The video is shrunk to the left of the panel while it's open. For ASS
+    subtitles, the "Estilos" button in the header lists the styles of the
+    track: clicking a style shows or hides its lines, and right-clicking one
+    shows only that style. Hidden styles stay hidden for the following files
+    (they can be preset with the ``hidden_styles`` script option). Configured
     with ``--script-opts=sub_list-<option>=<value>``; see the options at the
     top of ``player/lua/sub_list.lua``.
 

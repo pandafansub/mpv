@@ -38,8 +38,21 @@ local opts = {
     border_color = "#4FA3FF",
     -- Seconds after scrolling by hand before the list follows playback again.
     follow_delay = 4,
+    -- Comma-separated ASS styles whose lines are hidden from the list. Can
+    -- be changed in the panel with the "Estilos" button.
+    hidden_styles = "",
 }
 options.read_options(opts, "sub_list")
+
+-- Styles hidden from the list (name -> true). Kept across files, since
+-- episodes of a series usually share style names.
+local hidden_styles = {}
+for item in opts.hidden_styles:gmatch("[^,]+") do
+    local name = item:match("^%s*(.-)%s*$")
+    if name ~= "" then
+        hidden_styles[name] = true
+    end
+end
 
 local overlay = mp.create_osd_overlay("ass-events")
 overlay.z = 900
@@ -150,17 +163,37 @@ local function wrap(text, fs, max_w)
     return lines
 end
 
--- All lines of the primary subtitle track, as {start, stop, text} with tags
--- removed and line breaks turned into spaces.
+-- Lines of the primary subtitle track, as {start, stop, text} with tags
+-- removed and line breaks turned into spaces, without the hidden styles.
+-- Also returns the styles of all lines (sorted, with line counts) and the
+-- total number of lines.
 local function load_lines()
-    local lines = {}
+    local lines, styles, counts, total = {}, {}, {}, 0
     for _, l in ipairs(mp.get_property_native("sub-lines", {})) do
         local text = l.text:gsub("%s*\n%s*", " "):gsub("^%s+", ""):gsub("%s+$", "")
         if text ~= "" then
-            lines[#lines + 1] = {start = l.start, stop = l["end"], text = text}
+            total = total + 1
+            local st = l.style
+            if st then
+                if not counts[st] then
+                    counts[st] = 0
+                    styles[#styles + 1] = st
+                end
+                counts[st] = counts[st] + 1
+            end
+            if not (st and hidden_styles[st]) then
+                lines[#lines + 1] = {start = l.start, stop = l["end"], text = text}
+            end
         end
     end
-    return lines
+    table.sort(styles, function(a, b) return a:lower() < b:lower() end)
+    return {lines = lines, styles = styles, counts = counts, total = total}
+end
+
+local function set_lines(data)
+    panel.lines, panel.styles = data.lines, data.styles
+    panel.style_counts, panel.total = data.counts, data.total
+    panel.wrapped = {}
 end
 
 local function sub_delay()
@@ -204,6 +237,13 @@ local function layout()
     panel.vpad = panel.fs * 0.35
     panel.time_w = panel.fs * 3.6
     panel.header_h = panel.fs * 2.4
+    -- Second header row with the style filter button, for subtitles with
+    -- styles.
+    panel.button = nil
+    if #panel.styles > 0 then
+        panel.button = {y0 = panel.fs * 2.2, y1 = panel.fs * 3.8}
+        panel.header_h = panel.fs * 4
+    end
     panel.list_y = panel.header_h
     panel.list_h = h - panel.list_y
     return true
@@ -250,35 +290,99 @@ local function scroll_to(i)
     panel.first = first
 end
 
-local function render()
-    if not panel or not layout() then
+local function text_at(an, x, y, style, fs, color, text)
+    return string.format("{\\an%d\\pos(%g,%g)%s\\fs%g\\1c&H%s&}%s",
+                         an, x, y, style, fs, color_to_ass(color), text)
+end
+
+-- Title and the style filter button.
+local function render_header(out, style)
+    local x0, x1, fs, pad = panel.x0, panel.x1, panel.fs, panel.pad
+    local title
+    if panel.style_mode then
+        title = string.format("Estilos (%d)", #panel.styles)
+    elseif #panel.lines == 0 then
+        title = "Nenhum diálogo"
+    elseif #panel.lines < panel.total then
+        title = string.format("Diálogos (%d de %d)", #panel.lines, panel.total)
+    else
+        title = string.format("Diálogos (%d)", #panel.lines)
+    end
+    local title_y = fs * 1.2
+    out[#out + 1] = text_at(4, x0 + pad, title_y, style .. "\\b1", fs * 1.05,
+                            opts.text_color, ass_escape(title))
+    out[#out + 1] = text_at(6, x1 - pad, title_y, style, fs * 0.75,
+                            opts.time_color, "Alt Alt / Esc: fechar")
+
+    local b = panel.button
+    if not b then
         return
     end
-    clamp_scroll()
-    local x0, x1, fs, pad = panel.x0, panel.x1, panel.fs, panel.pad
-    local style = "\\fn" .. font_name() .. "\\bord0\\shad0\\blur0\\q2"
-    local out = {
-        rect(x0, 0, x1, panel.h, opts.background_color, opts.background_alpha),
-        rect(x0, 0, x0 + math.max(1, fs * 0.08), panel.h, opts.border_color),
-    }
+    if panel.hover == "button" then
+        out[#out + 1] = rect(x0 + 1, b.y0, x1, b.y1, opts.hover_color, 0.9)
+    end
+    local label = "◂ Voltar aos diálogos"
+    if not panel.style_mode then
+        local shown = 0
+        for _, st in ipairs(panel.styles) do
+            shown = shown + (hidden_styles[st] and 0 or 1)
+        end
+        label = shown == #panel.styles and "Estilos: todos ▸" or
+            string.format("Estilos: %d de %d ▸", shown, #panel.styles)
+    end
+    local by = (b.y0 + b.y1) / 2
+    out[#out + 1] = text_at(4, x0 + pad, by, style, fs * 0.85,
+                            opts.border_color, ass_escape(label))
+    if panel.style_mode then
+        out[#out + 1] = text_at(6, x1 - pad, by, style, fs * 0.75,
+                                opts.time_color, "Botão direito: só este")
+    end
+end
 
-    local title = #panel.lines > 0 and
-        string.format("Diálogos (%d)", #panel.lines) or "Nenhum diálogo"
-    out[#out + 1] = string.format("{\\an4\\pos(%g,%g)%s\\fs%g\\b1\\1c&H%s&}%s",
-        x0 + pad, panel.header_h / 2, style, fs * 1.05,
-        color_to_ass(opts.text_color), ass_escape(title))
-    out[#out + 1] = string.format("{\\an6\\pos(%g,%g)%s\\fs%g\\1c&H%s&}%s",
-        x1 - pad, panel.header_h / 2, style, fs * 0.75,
-        color_to_ass(opts.time_color), ass_escape("Alt Alt / Esc: fechar"))
+-- Style chooser. Row 1 shows all styles, row i > 1 is panel.styles[i - 1].
+local function render_styles(out, style)
+    local x0, x1, fs, pad = panel.x0, panel.x1, panel.fs, panel.pad
+    local n = #panel.styles + 1
+    local rh = panel.line_h + panel.vpad * 2
+    local fit = math.max(1, math.floor(panel.list_h / rh))
+    panel.style_first = math.max(1, math.min(panel.style_first, n - fit + 1))
+    local y = panel.list_y
+    for i = panel.style_first, n do
+        if y >= panel.h then
+            break
+        end
+        local st, y1 = panel.styles[i - 1], y + rh
+        panel.visible[#panel.visible + 1] = {i = i, y0 = y, y1 = y1}
+        if i == panel.hover then
+            out[#out + 1] = rect(x0 + 1, y, x1, y1, opts.hover_color, 0.9)
+        end
+        local ty = y + rh / 2
+        local color = opts.border_color
+        if st then
+            local shown = not hidden_styles[st]
+            color = shown and opts.text_color or opts.time_color
+            if shown then
+                out[#out + 1] = text_at(4, x0 + pad, ty, style, fs,
+                                        opts.border_color, "✓")
+            end
+            out[#out + 1] = text_at(6, x1 - pad, ty, style, fs * 0.8,
+                                    opts.time_color, panel.style_counts[st])
+        end
+        out[#out + 1] = text_at(4, x0 + pad + fs * 1.5, ty, style, fs, color,
+                                ass_escape(st or "Mostrar todos"))
+        y = y1
+    end
+end
+
+local function render_lines(out, style)
+    local x0, x1, fs, pad = panel.x0, panel.x1, panel.fs, panel.pad
     if #panel.lines == 0 then
-        out[#out + 1] = string.format("{\\an7\\pos(%g,%g)%s\\fs%g\\1c&H%s&}%s",
-            x0 + pad, panel.list_y + pad, style, fs * 0.85,
-            color_to_ass(opts.time_color),
-            ass_escape("Esta legenda não tem texto."))
+        out[#out + 1] = text_at(7, x0 + pad, panel.list_y + pad, style,
+            fs * 0.85, opts.time_color, panel.total > 0 and
+            "Nenhum diálogo nos estilos selecionados." or
+            "Esta legenda não tem texto.")
     end
 
-    local clip = string.format("\\clip(%g,%g,%g,%g)", x0, panel.list_y, x1, panel.h)
-    panel.visible = {}
     local y = panel.list_y
     local i = panel.first
     while panel.lines[i] and y < panel.h do
@@ -291,14 +395,13 @@ local function render()
             out[#out + 1] = rect(x0 + 1, y, x1, y1, opts.hover_color, 0.9)
         end
         local ty = y + panel.vpad + panel.line_h / 2
-        out[#out + 1] = string.format("{\\an4\\pos(%g,%g)%s%s\\fs%g\\1c&H%s&}%s",
-            x0 + pad, ty, style, clip, fs * 0.8,
-            color_to_ass(i == panel.current and opts.text_color or opts.time_color),
+        out[#out + 1] = text_at(4, x0 + pad, ty, style, fs * 0.8,
+            i == panel.current and opts.text_color or opts.time_color,
             format_time(l.start + sub_delay()))
         for n, text in ipairs(r.text) do
-            out[#out + 1] = string.format("{\\an4\\pos(%g,%g)%s%s\\fs%g\\1c&H%s&}%s",
-                x0 + pad + panel.time_w, ty + (n - 1) * panel.line_h, style,
-                clip, fs, color_to_ass(opts.text_color), ass_escape(text))
+            out[#out + 1] = text_at(4, x0 + pad + panel.time_w,
+                ty + (n - 1) * panel.line_h, style, fs, opts.text_color,
+                ass_escape(text))
         end
         y = y1
         i = i + 1
@@ -312,11 +415,34 @@ local function render()
         out[#out + 1] = rect(x1 - fs * 0.25, bar_y, x1, bar_y + bar_h,
                              opts.time_color, 0.7)
     end
+end
+
+local function render()
+    if not panel or not layout() then
+        return
+    end
+    clamp_scroll()
+    local x0, x1 = panel.x0, panel.x1
+    local style = "\\fn" .. font_name() .. "\\bord0\\shad0\\blur0\\q2"
+    local out = {
+        rect(x0, 0, x1, panel.h, opts.background_color, opts.background_alpha),
+        rect(x0, 0, x0 + math.max(1, panel.fs * 0.08), panel.h, opts.border_color),
+    }
+    render_header(out, style)
+    -- The list scrolls under the header.
+    local list_style = style .. string.format("\\clip(%g,%g,%g,%g)",
+                                              x0, panel.list_y, x1, panel.h)
+    panel.visible = {}
+    if panel.style_mode then
+        render_styles(out, list_style)
+    else
+        render_lines(out, list_style)
+    end
 
     overlay.res_x, overlay.res_y = panel.w, panel.h
     overlay.data = table.concat(out, "\n")
     overlay:update()
-    mp.set_mouse_area(panel.x0, 0, panel.x1, panel.h, "sub_list_panel")
+    mp.set_mouse_area(x0, 0, x1, panel.h, "sub_list_panel")
 end
 
 -- Keeps the current line in view while playing, unless the user scrolled.
@@ -355,17 +481,84 @@ local function row_at_mouse()
     return nil
 end
 
-local function scroll(n)
-    panel.first = panel.first + n
-    panel.scrolled_at = mp.get_time()
+-- Row under the mouse, or "button" for the style filter button.
+local function hover_at_mouse()
+    local m = mp.get_property_native("mouse-pos")
+    local b = panel.button
+    if b and m and m.x >= panel.x0 and m.y >= b.y0 and m.y < b.y1 then
+        return "button"
+    end
+    return row_at_mouse()
+end
+
+-- Renders after the rows moved, updating which one is under the mouse.
+local function render_moved()
     render()
-    panel.hover = row_at_mouse()
+    panel.hover = hover_at_mouse()
     render()
 end
 
+-- Input handlers check panel: input queued before the panel was closed can
+-- arrive after it.
+
+local function scroll(n)
+    if not panel then
+        return
+    end
+    if panel.style_mode then
+        panel.style_first = panel.style_first + n
+    else
+        panel.first = panel.first + n
+        panel.scrolled_at = mp.get_time()
+    end
+    render_moved()
+end
+
+-- Reloads the list after the hidden styles changed.
+local function apply_filter()
+    set_lines(load_lines())
+    panel.current = current_index()
+    if panel.current then
+        scroll_to(panel.current)
+    else
+        panel.first = 1
+    end
+    render()
+end
+
+-- Right-click on a style shows only that style.
+local function right_click()
+    local only = panel and panel.style_mode and panel.styles[(row_at_mouse() or 0) - 1]
+    if not only then
+        return
+    end
+    for _, st in ipairs(panel.styles) do
+        hidden_styles[st] = st ~= only or nil
+    end
+    apply_filter()
+end
+
 local function click()
-    local i = row_at_mouse()
+    local i = panel and hover_at_mouse()
     if not i then
+        return
+    end
+    if i == "button" then
+        panel.style_mode = not panel.style_mode
+        panel.style_first = 1
+        render_moved()
+        return
+    end
+    if panel.style_mode then
+        local st = panel.styles[i - 1]
+        if st then
+            hidden_styles[st] = not hidden_styles[st] or nil
+        else
+            for _, s in ipairs(panel.styles) do
+                hidden_styles[s] = nil
+            end
+        end
+        apply_filter()
         return
     end
     -- A little past the start, so the line is surely displayed.
@@ -379,7 +572,7 @@ local close_panel
 
 local function on_mouse_pos()
     if panel then
-        local hover = row_at_mouse()
+        local hover = hover_at_mouse()
         if hover ~= panel.hover then
             panel.hover = hover
             render()
@@ -394,7 +587,8 @@ local function on_time()
 end
 
 local function open_panel()
-    panel = {lines = load_lines(), first = 1, scrolled_at = 0, wrapped = {}}
+    panel = {first = 1, style_first = 1, scrolled_at = 0}
+    set_lines(load_lines())
     if not layout() then
         panel = nil
         return
@@ -414,7 +608,7 @@ local function open_panel()
     mp.set_key_bindings({
         {"MBTN_LEFT", click},
         {"MBTN_LEFT_DBL", function() end},
-        {"MBTN_RIGHT", function() end},
+        {"MBTN_RIGHT", right_click},
         {"WHEEL_UP", function() scroll(-2) end},
         {"WHEEL_DOWN", function() scroll(2) end},
     }, "sub_list_panel", "force")
@@ -465,8 +659,7 @@ end)
 -- Keep the list up to date with track changes and edits.
 local function reload()
     if panel then
-        panel.lines = load_lines()
-        panel.wrapped = {}
+        set_lines(load_lines())
         panel.current = nil
         follow_current()
         render()
@@ -481,11 +674,11 @@ mp.observe_property("sub-text", "native", function()
     end
     local fresh = load_lines()
     local cur = panel.current and panel.lines[panel.current]
-    if #fresh ~= #panel.lines or
-       (cur and fresh[panel.current] and fresh[panel.current].text ~= cur.text)
+    local new = panel.current and fresh.lines[panel.current]
+    if #fresh.lines ~= #panel.lines or fresh.total ~= panel.total or
+       (cur and new and new.text ~= cur.text)
     then
-        panel.lines = fresh
-        panel.wrapped = {}
+        set_lines(fresh)
         panel.current = nil
         follow_current()
         render()

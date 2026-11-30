@@ -6,3 +6,5 @@ combine dead keys with the next key while text input is active (win32)
 change default bindings: `a`/`d` seek to the previous/next subtitle, deinterlace moves to `D`
 change `osc-scalewindowed` and `osc-scalefullscreen` defaults to 0.8
 add `style` to the `sub-lines` and `secondary-sub-lines` properties
+add a style filter to `sub_list.lua` (`hidden_styles` script option)
+add `Alt+k` (`sub_editor/mark-review`) to append a review mark to the subtitle line closest to the mouse
