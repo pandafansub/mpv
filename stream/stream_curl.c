@@ -16,6 +16,7 @@
  */
 
 #include <inttypes.h>
+#include <math.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
@@ -147,6 +148,10 @@ struct curl_ctx {
     struct mp_dispatch_queue *dispatch;
     CURLM *multi;
     bool exit;
+
+    // Set when libcurl cannot be used anymore.
+    const char *error;
+    atomic_bool failed;
 };
 
 // Per-stream state, owned by the curl thread.
@@ -162,7 +167,6 @@ struct priv {
     CURL *curl;
     struct curl_slist *headers;
     char *url;
-    const char *effective_url;
     const struct curl_scheme *scheme;
 
     // Stream parameters
@@ -266,6 +270,7 @@ static void run_cmd(void *arg)
         break;
     case CMD_EXIT:
         ctx->exit = true;
+        mp_dispatch_interrupt(ctx->dispatch);
         break;
     }
 }
@@ -297,18 +302,48 @@ static void curl_wakeup(void *arg)
     curl_multi_wakeup(ctx->multi);
 }
 
+static void set_failed(struct curl_ctx *ctx, const char *error)
+{
+    ctx->error = error;
+    atomic_store_explicit(&ctx->failed, true, memory_order_release);
+}
+
+static bool curl_failed(struct curl_ctx *ctx, struct mp_log *log, int level)
+{
+    if (!atomic_load_explicit(&ctx->failed, memory_order_acquire))
+        return false;
+    mp_msg(log, level, "libcurl failed (%s), falling back to lavf\n", ctx->error);
+    return true;
+}
+
 static MP_THREAD_VOID curl_thread(void *arg)
 {
     mp_thread_set_name("curl");
     struct curl_ctx *ctx = arg;
 
-    curl_global_init(CURL_GLOBAL_ALL);
-    ctx->multi = curl_multi_init();
-    curl_multi_setopt(ctx->multi, CURLMOPT_PIPELINING, CURLPIPE_MULTIPLEX);
-
-    mp_dispatch_set_wakeup_fn(ctx->dispatch, curl_wakeup, ctx);
+    CURLcode res = curl_global_init(CURL_GLOBAL_ALL);
+    if (res == CURLE_OK) {
+        ctx->multi = curl_multi_init();
+        if (!ctx->multi) {
+            res = CURLE_OUT_OF_MEMORY;
+            curl_global_cleanup();
+        }
+    }
+    if (res != CURLE_OK) {
+        set_failed(ctx, curl_easy_strerror(res));
+    } else {
+        curl_multi_setopt(ctx->multi, CURLMOPT_PIPELINING, CURLPIPE_MULTIPLEX);
+        mp_dispatch_set_wakeup_fn(ctx->dispatch, curl_wakeup, ctx);
+    }
 
     while (!ctx->exit) {
+        // libcurl is unusable, but commands are still sent to this thread, so
+        // keep serving them until CMD_EXIT, or their senders would wait forever.
+        if (atomic_load_explicit(&ctx->failed, memory_order_relaxed)) {
+            mp_dispatch_queue_process(ctx->dispatch, INFINITY);
+            continue;
+        }
+
         mp_dispatch_queue_process(ctx->dispatch, 0);
 
         // Stop early to avoid delays, this happens only when player is closing.
@@ -317,8 +352,10 @@ static MP_THREAD_VOID curl_thread(void *arg)
 
         int running = 0;
         CURLMcode mres = curl_multi_perform(ctx->multi, &running);
-        if (mres != CURLM_OK && mres != CURLM_CALL_MULTI_PERFORM)
-            break;
+        if (mres != CURLM_OK && mres != CURLM_CALL_MULTI_PERFORM) {
+            set_failed(ctx, curl_multi_strerror(mres));
+            continue;
+        }
 
         CURLMsg *msg;
         int left = 0;
@@ -336,8 +373,10 @@ static MP_THREAD_VOID curl_thread(void *arg)
         curl_multi_poll(ctx->multi, NULL, 0, 1000, NULL);
     }
 
-    curl_multi_cleanup(ctx->multi);
-    curl_global_cleanup();
+    if (ctx->multi) {
+        curl_multi_cleanup(ctx->multi);
+        curl_global_cleanup();
+    }
     MP_THREAD_RETURN();
 }
 
@@ -396,8 +435,8 @@ static size_t write_callback(char *ptr, size_t size, size_t nmemb, void *userdat
     if (p->buffer_size - p->count < bytes) {
         // No room in the buffer. Pause the transfer and wait for the consumer.
         p->paused = true;
-        mp_mutex_unlock(&p->mtx);
         MP_TRACE(p, "pausing curl transfer, buffer full (%zu bytes)\n", p->count);
+        mp_mutex_unlock(&p->mtx);
         return CURL_WRITEFUNC_PAUSE;
     }
 
@@ -441,7 +480,7 @@ static void parse_content_range(CURL *c, int64_t *out_start, int64_t *out_end,
         return;
     bstr rest;
     long long v = bstrtoll(total, &rest, 10);
-    if (rest.len == 0 && v > 0)
+    if (rest.len == 0 && v >= 0)
         *out_total = v;
     bstr_eatstart0(&range, "bytes");
     bstr start, end;
@@ -476,10 +515,13 @@ static void finalize_probe(struct priv *p)
 static void check_http_reply(struct priv *p, long resp, int64_t range_start,
                              int64_t range_total)
 {
-    if (resp == 416 && p->content_size < 0) {
+    if (resp == 416 && p->content_size < 0 &&
+        (range_total < 0 || range_total <= p->request_start))
+    {
         // The request started past the end of a file of unknown size, so this
-        // is EOF. The reply tells the size if the server knows it by now.
-        if (range_total > 0 && range_total <= p->request_start) {
+        // is EOF. The reply tells the size if the server knows it by now. A
+        // 416 that states a size past the requested offset is an error.
+        if (range_total >= 0) {
             mp_mutex_lock(&p->mtx);
             p->content_size = range_total;
             mp_mutex_unlock(&p->mtx);
@@ -533,6 +575,16 @@ static void on_http_header(struct priv *p, struct bstr line)
     if (p->probed) {
         check_http_reply(p, resp, range_start, range_total);
         return;
+    }
+
+    // The first range of an empty file is not satisfiable.
+    if (resp == 416 && p->request_start == 0 && range_total <= 0) {
+        p->seekable = true;
+        p->content_size = 0;
+        p->finished = true;
+        p->reply_rejected = true;
+        p->stream_ok = true;
+        goto done;
     }
 
     if (!is_http_success(resp)) {
@@ -691,13 +743,18 @@ static void start_request(struct priv *p)
         return;
     }
 
+    if (atomic_load_explicit(&p->ctx->failed, memory_order_relaxed)) {
+        request_failed(p);
+        return;
+    }
+
     uint64_t start = p->request_start;
 
     bool ranged = !p->probed || p->seekable;
     bool chunked = ranged && p->opts->max_request_size > 0;
     bool capped = ranged && p->request_end > 0;
 
-    bool past_size = p->seekable && p->content_size > 0 && start >= p->content_size;
+    bool past_size = p->seekable && p->content_size >= 0 && start >= p->content_size;
     bool past_end = capped && start >= p->request_end;
     if (past_size || past_end) {
         p->finished = true;
@@ -773,7 +830,10 @@ static void on_done(struct priv *p, CURLcode code)
 
     // Roll completed bytes into request_start so retries and chunk
     // continuations resume at the next missing byte.
-    p->request_start += p->request_received;
+    uint64_t received = p->request_received;
+    if (received)
+        p->retry_count = 0;
+    p->request_start += received;
     p->request_received = 0;
 
     if (p->reply_rejected && !aborted) {
@@ -797,9 +857,15 @@ static void on_done(struct priv *p, CURLcode code)
         // A reply may end before the requested range does: servers cap their
         // replies, and with an unknown file size only a 416 marks the end.
         // Keep requesting from where this reply stopped.
-        bool past_size = p->content_size > 0 && p->request_start >= p->content_size;
+        bool past_size = p->content_size >= 0 && p->request_start >= p->content_size;
         bool past_end = p->request_end > 0 && p->request_start >= p->request_end;
         if (p->seekable && p->reply_end >= 0 && !past_size && !past_end) {
+            if (!received) {
+                // The same request would be repeated forever.
+                MP_ERR(p, "Server sent back no data at offset %" PRIu64 "\n",
+                       p->request_start);
+                goto error;
+            }
             start_request(p);
             return;
         }
@@ -828,6 +894,7 @@ static void on_done(struct priv *p, CURLcode code)
     if (!aborted)
         log_curl_error(p, "transfer failed", code);
 
+error:
     mp_mutex_lock(&p->mtx);
     p->stream_error = true;
     mp_cond_broadcast(&p->cond);
@@ -1077,6 +1144,8 @@ static int curl_open(stream_t *s, const struct stream_open_args *args)
     struct curl_opts *opts = mp_get_config_group(s, s->global, &curl_conf);
     if (!opts->enabled)
         return STREAM_NO_MATCH;
+    if (curl_failed(s->global->curl, s->log, MSGL_ERR))
+        return STREAM_NO_MATCH;
 
     struct priv *p = talloc_zero(s, struct priv);
     s->priv = p;
@@ -1114,7 +1183,7 @@ static int curl_open(stream_t *s, const struct stream_open_args *args)
     p->curl = curl_easy_init();
     if (!p->curl) {
         MP_ERR(s, "curl_easy_init failed\n");
-        return STREAM_ERROR;
+        return STREAM_NO_MATCH;
     }
 
     if (!setup_curl(p))
@@ -1129,6 +1198,9 @@ static int curl_open(stream_t *s, const struct stream_open_args *args)
         mp_cond_wait(&p->cond, &p->mtx);
     mp_mutex_unlock(&p->mtx);
 
+    // libcurl may have failed while the request was in flight.
+    if (!p->stream_ok && curl_failed(s->global->curl, s->log, MSGL_ERR))
+        return STREAM_NO_MATCH;
     if (!p->stream_ok || atomic_load(&p->aborted))
         return STREAM_ERROR;
 
@@ -1141,7 +1213,7 @@ static int curl_open(stream_t *s, const struct stream_open_args *args)
 
     const char *effective_url = NULL;
     curl_easy_getinfo(p->curl, CURLINFO_EFFECTIVE_URL, &effective_url);
-    p->effective_url = effective_url ? effective_url : p->url;
+    s->effective_url = talloc_strdup(s, effective_url);
 
     s->seekable = p->seekable;
     s->is_network = true;
@@ -1293,6 +1365,8 @@ static int open_curl_transport(struct demuxer *demuxer, AVIOContext **pb_out,
 
     // The context is required to be initialized in global.
     mp_require(demuxer->global && demuxer->global->curl);
+    if (curl_failed(demuxer->global->curl, demuxer->log, MSGL_V))
+        return AVERROR(ENOSYS);
 
     struct curl_open_args oa = {0};
     if (options && *options) {
@@ -1335,7 +1409,7 @@ static int open_curl_transport(struct demuxer *demuxer, AVIOContext **pb_out,
     c->av_class = &curl_avio_cookie_class;
     c->stream = s;
     c->cancel = cancel;
-    c->location = ((struct priv *)s->priv)->effective_url;
+    c->location = s->effective_url ? s->effective_url : s->url;
 
     void *buffer = av_malloc(64 * 1024);
     if (!buffer) {

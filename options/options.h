@@ -161,7 +161,11 @@ struct mp_osd_render_opts {
 
 struct mp_bluray_opts {
     char *bluray_device;
+    char *keyfile;
     int angle;
+    int min_title_length;
+    int region;
+    int uo_restriction;
 };
 
 struct dvda_opts {
@@ -277,6 +281,8 @@ typedef struct MPOpts {
     int frame_dropping;
     bool video_latency_hacks;
     int term_osd;
+    int term_show_tracks;
+    int term_show_editions;
     bool term_osd_bar;
     char *term_osd_bar_chars;
     char *term_title;

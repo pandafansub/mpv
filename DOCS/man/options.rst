@@ -11,6 +11,16 @@ Track Selection
     will be used. A track that matches more subtags will be preferred over one
     that matches fewer. See also ``--aid``.
 
+    On a disc the list is also handed to the disc's own selection logic. A DVD
+    register holds a single two-letter ISO 639-1 code, so only the first
+    two-letter entry is used and longer ones are skipped. Blu-ray takes one
+    three-letter code, picked by matching the whole list against the disc.
+    Either way this only affects what the disc itself picks, mpv's own track
+    selection always uses the whole list.
+
+    ``--slang`` additionally chooses the DVD menu language. Discs that carry
+    only one menu language ignore it.
+
     This is a string list option. See `List Options`_ for details.
 
     .. admonition:: Examples
@@ -40,9 +50,10 @@ Track Selection
     This is a string list option. See `List Options`_ for details.
 
 ``--aid=<ID|auto|no>``
-    Select audio track. ``auto`` selects the default, ``no`` disables audio.
-    See also ``--alang``. mpv normally prints available audio tracks on the
-    terminal when starting playback of a file.
+    Select audio track. ``auto`` selects the default, or the next best track
+    if the default fails to initialize. ``no`` disables audio. See also
+    ``--alang``. mpv normally prints available audio tracks on the terminal
+    when starting playback of a file.
 
     ``--audio`` is an alias for ``--aid``.
 
@@ -97,14 +108,16 @@ Track Selection
 
 ``--sid=<ID|auto|no>``
     Display the subtitle stream specified by ``<ID>``. ``auto`` selects
-    the default, ``no`` disables subtitles.
+    the default, or the next best stream if the default fails to initialize.
+    ``no`` disables subtitles.
 
     ``--sub`` is an alias for ``--sid``.
 
     ``--sid=no`` or ``--sub=no`` disables subtitle decoding.
 
 ``--vid=<ID|auto|no>``
-    Select video channel. ``auto`` selects the default, ``no`` disables video.
+    Select video channel. ``auto`` selects the default, or the next best track
+    if the default fails to initialize. ``no`` disables video.
 
     ``--video`` is an alias for ``--vid``.
 
@@ -553,7 +566,8 @@ Playback Control
     Stop playback if either audio or video fails to initialize (default: no).
     With ``no``, playback will continue in video-only or audio-only mode if one
     of them fails. This doesn't affect playback of audio-only or video-only
-    files.
+    files. If the automatically selected track fails to initialize, the next
+    best track is tried before this option takes effect.
 
 ``--play-direction=<forward|+|backward|->``
     Control the playback direction (default: forward). Setting ``backward``
@@ -849,8 +863,8 @@ Program Behavior
 
 ``--idle=<no|yes|once>``
     Makes mpv wait idly instead of quitting when there is no file to play.
-    Mostly useful in input mode, where mpv can be controlled through input
-    commands. (Default: ``no``)
+    Default: ``no``. In pseudo-gui mode (see PSEUDO GUI MODE), this defaults to
+    ``yes``.
 
     ``once`` will only idle at start and let the player close once the
     first playlist has finished playing back.
@@ -1982,7 +1996,7 @@ Video
     This can speed up video upload, and may help with large resolutions or
     slow hardware. This works only with the following VOs:
 
-        - ``gpu``: requires at least OpenGL 4.4 or Vulkan.
+        - ``gpu-next``, ``gpu``: requires at least OpenGL 4.4 or Vulkan.
         - ``libmpv``: The libmpv render API has optional support.
 
     The ``auto`` option will try to guess whether DR can improve performance
@@ -3462,8 +3476,8 @@ Window
     ignored and does nothing if ``--fs-screen`` is explicitly set.
 
 ``--keep-open=<yes|no|always>``
-    Do not terminate when playing or seeking beyond the end of the file, and
-    there is no next file to be played (and ``--loop`` is not used).
+    Do not unload the current file when playing or seeking beyond the end of the
+    file, and there is no next file to be played (and ``--loop`` is not used).
     Instead, pause the player. When trying to seek beyond end of the file, the
     player will attempt to seek to the last frame.
 
@@ -3472,10 +3486,10 @@ Window
 
     The following arguments can be given:
 
-    :no:        If the current file ends, go to the next file or terminate.
-                (Default.)
-    :yes:       Don't terminate if the current file is the last playlist entry.
-                Equivalent to ``--keep-open`` without arguments.
+    :no:        If the current file ends, go to the next file or unload the
+                current file. (Default.)
+    :yes:       Don't unload file if the current file is the last playlist
+                entry. Equivalent to ``--keep-open`` without arguments.
     :always:    Like ``yes``, but also applies to files before the last playlist
                 entry. This means playback will never automatically advance to
                 the next file.
@@ -3488,6 +3502,9 @@ Window
 
         Also, if errors or unusual circumstances happen, the player can quit
         anyway.
+
+        Whether the player enters idle mode or quits when the current file is
+        unloaded is controlled by ``--idle``.
 
     ``yes`` doesn't pause if there is a next file in the playlist, or the
     playlist is looped. Approximately, this will pause when the player would
@@ -3964,8 +3981,17 @@ Disc Devices
 ``--disc-menu=<yes|no>``
     When set, opening ``dvd://`` or ``bd://`` boots into the disc's interactive
     menu instead of automatically playing the longest title (default: ``no``).
-    The menu can also be reached at any time via the synthetic "Disc Menu"
-    entry in the editions/titles list, or with ``discnav menu`` command.
+    On DVD the disc's virtual machine runs either way, so the menu can be
+    reached at any time via the synthetic "Disc Menu" entry in the
+    editions/titles list, or with the ``discnav menu`` command. A Blu-ray only
+    has disc navigation when playback started in menu mode, so neither is
+    available for a plain ``bd://``.
+
+    Blu-ray discs whose menus are BD-J rather than HDMV additionally need a
+    Java runtime and libbluray's BD-J jar (``libbluray-j2se-<version>.jar``).
+    libbluray should be able to find them automatically, but their locations
+    can also be overridden with the ``JAVA_HOME`` and ``LIBBLURAY_CP``
+    environment variables.
 
 ``--cdda-device=<path>``
     Specify the CD device for CDDA playback. The default device path depends on
@@ -4004,6 +4030,38 @@ Disc Devices
     .. admonition:: Example
 
         ``mpv bd:// --bluray-device=/path/to/bd/``
+
+``--bluray-region=<auto|a|b|c>``
+    Blu-ray player region code (default: auto). ``auto`` leaves libbluray's
+    own default in place, which is region B. Only matters for discs whose
+    menus or BD-J code check the player region.
+
+``--bluray-uo-restriction=<auto|disabled|relaxed|safe|compliant>``
+    How strictly to enforce the disc's User Operation prohibition masks
+    (default: auto, which leaves libbluray's default of ``relaxed`` in place).
+
+    Discs use these masks to make warnings and trailers unskippable.
+    ``disabled`` executes every operation unconditionally and may break
+    playback on some discs, ``compliant`` obeys the disc fully, and the two
+    values in between trade compliance for usability.
+
+``--bluray-min-title-length=<seconds>``
+    Ignore Blu-ray titles (playlists) shorter than this when building the
+    title list (default: 0, list every title). Discs commonly carry a large
+    number of very short playlists used only by the disc menus, and those show
+    up as editions. Setting this to something like 180 hides them.
+
+    If no title is long enough, the whole list is used instead, so that a disc
+    is never left unplayable by this.
+
+    Note that the title list is what ``bd://<N>`` and ``--edition`` index
+    into, so changing this renumbers them. ``bd://mpls/<NNNNN>`` is unaffected.
+    The language preferences are also picked from the titles that survive the
+    filter.
+
+``--bluray-key-file=<path>``
+    Path to a ``KEYDB.cfg`` unit key database, passed to libbluray for AACS
+    decryption (default: unset, let libaacs use its own configured location).
 
 ``--cdda-...``
     These options can be used to tune the CD Audio reading feature of mpv.
@@ -4047,6 +4105,11 @@ Disc Devices
     .. note::
 
         You need write access to the DVD device to change the speed.
+
+``--dvd-region=<auto|1-8>``
+    DVD player region code (default: auto). ``auto`` claims whichever regions
+    the disc itself allows, so region checks in the disc's own code pass.
+    Naming a region claims exactly that one.
 
 ``--dvd-angle=<ID>``
     Some DVDs contain scenes that can be viewed from multiple angles.
@@ -5530,6 +5593,20 @@ Terminal
     width characters will not be treated correctly.
 
     Default: ``[-+-]``.
+
+``--term-show-tracks=<all|selected|none>``
+    Control which tracks are printed on the terminal (default: all).
+
+    :all:       print all available tracks
+    :selected:  print only selected tracks
+    :none:      do not print any tracks
+
+``--term-show-editions=<all|selected|none>``
+    Control which editions are printed on the terminal (default: all).
+
+    :all:       print all available editions
+    :selected:  print only the active edition
+    :none:      do not print any edition listings
 
 ``--term-playing-msg=<string>``
     Print out a string after starting playback. The string is expanded for
@@ -7057,15 +7134,10 @@ them.
 
     Windows with ANGLE only.
 
-``--angle-renderer=<d3d9|d3d11|auto>``
-    Forces a specific renderer when using the ANGLE backend (default: auto). In
-    auto mode this will pick D3D11 for systems that support Direct3D 11 feature
-    level 9_3 or higher, and D3D9 otherwise. This option is mainly for
-    debugging purposes. Normally there is no reason to force a specific
-    renderer, though ``--angle-renderer=d3d9`` may give slightly better
-    performance on old hardware. Note that the D3D9 renderer only supports
-    OpenGL ES 2.0, so most extended OpenGL features will not work if this
-    renderer is selected (similar to ``--gpu-dumb-mode``).
+``--angle-renderer=<d3d11|auto>``
+    Forces a specific renderer when using the ANGLE backend (default: auto).
+    This option is mainly for debugging purposes. Normally there is no reason
+    to force a specific renderer.
 
     Windows with ANGLE only.
 
@@ -7119,6 +7191,16 @@ them.
     :srgb-linear:        Same as sRGB but linear transfer function.
     :rgb-linear:         RGB and linear transfer function.
     :adobe:              Adobe RGB (1998) color space.
+
+    macOS and cocoa-cb only.
+
+``--cocoa-cb-renderer=<renderer>``
+    This sets the renderer used by libmpv when using cocoa-cb.
+
+    ``<renderer>`` can be one of the following:
+
+    :gpu:       The renderer of the gpu video output.
+    :gpu-next:  The renderer of the gpu-next video output (default).
 
     macOS and cocoa-cb only.
 
@@ -7664,8 +7746,7 @@ them.
 
     In ``auto`` mode (default), the reference white luminance is queried from
     the system. This is currently only supported on Windows. If the system does
-    not provide a value, 203 cd/m² is assumed. (``auto`` mode works only
-    with libplacebo >= 371)
+    not provide a value, 203 cd/m² is assumed.
 
     .. note::
 
@@ -7768,6 +7849,73 @@ them.
         Conceptually simpler than ST2094-40, and generally produces worse
         results.
 
+``--tone-mapping-knee-adaptation=<0.0..1.0>``
+    Controls how strongly the knee point adapts to the source scene average
+    brightness, relative to the target average in PQ space. A value of 1.0
+    fully adapts the source average to the target average, while 0.0 disables
+    adaptation. Defaults to 0.4.
+
+    Affects ``st2094-40``, ``st2094-10`` and ``spline``.
+    (``--vo=gpu-next`` only)
+
+``--tone-mapping-knee-minimum=<0.0..0.5>``
+    Sets the minimum knee point as a fraction of the PQ luminance range.
+    Limits how low the automatically determined knee point can be.
+    Defaults to 0.1. (``--vo=gpu-next`` only)
+
+``--tone-mapping-knee-maximum=<0.5..1.0>``
+    Sets the maximum knee point as a fraction of the PQ luminance range.
+    Limits how high the automatically determined knee point can be.
+    Defaults to 0.8. (``--vo=gpu-next`` only)
+
+``--tone-mapping-knee-default=<0.0..1.0>``
+    Sets the fallback knee point used when source scene average brightness
+    metadata is unavailable. Normally, the knee point is determined from
+    the source scene average instead. The value should be between
+    ``--tone-mapping-knee-minimum`` and ``--tone-mapping-knee-maximum``.
+    Defaults to 0.4. (``--vo=gpu-next`` only)
+
+``--tone-mapping-knee-offset=<0.5..2.0>``
+    Sets the knee point offset for ``bt.2390``. The ITU-R specification
+    defines 0.5 as the default, but libplacebo uses 1.0.
+    Defaults to 1.0. (``--vo=gpu-next`` only)
+
+``--tone-mapping-slope-tuning=<0.0..10.0>``
+    Controls how the slope of the ``spline`` curve is adjusted based on
+    the difference between source and target peaks. The tuning aims to
+    preserve a slope closer to 1.0 for small differences and approach
+    linear mapping for larger differences. Defaults to 1.5.
+    (``--vo=gpu-next`` only)
+
+``--tone-mapping-slope-offset=<0.0..1.0>``
+    Controls the slope adjustment of the ``spline`` curve, together with
+    ``--tone-mapping-slope-tuning``. Defaults to 0.2.
+    (``--vo=gpu-next`` only)
+
+``--tone-mapping-spline-contrast=<0.0..1.5>``
+    Controls the contrast of the ``spline`` curve. Higher values produce
+    a steeper curve, preserving midtone contrast at the cost of shadow
+    and highlight detail. Lower values produce a shallower curve,
+    preserving highlights at the cost of midtone contrast. Values above
+    1.0 can increase contrast beyond that of the source.
+    Defaults to 0.5. (``--vo=gpu-next`` only)
+
+``--tone-mapping-reinhard-contrast=<0.0..1.0>``
+    Sets the local contrast coefficient at the display peak for
+    ``reinhard``. A value of 0.5 makes reference white approximately
+    half as bright as when clipping. Defaults to 0.5.
+    (``--vo=gpu-next`` only)
+
+``--tone-mapping-linear-knee=<0.0..1.0>``
+    Sets the knee point for the legacy ``mobius`` and ``gamma`` curves,
+    which operate on linear light. Defaults to 0.3.
+    (``--vo=gpu-next`` only)
+
+``--tone-mapping-exposure=<0.0..10.0>``
+    Sets the linear exposure or gain applied by the ``linear`` curve.
+    Defaults to 1.0.
+    (``--vo=gpu-next`` only)
+
 ``--tone-mapping-param=<value>``
     Set tone mapping parameters. By default, this is set to the special string
     ``default``, which maps to an algorithm-specific default value. Ignored if
@@ -7799,6 +7947,9 @@ them.
         Specifies the knee point (in PQ space). Defaults to 0.30.
     st2094-10
         Specifies the contrast (slope) at the knee point. Defaults to 1.0.
+
+    This option only affects ``--vo=gpu``. For ``--vo=gpu-next``, use
+    ``--tone-mapping-*`` options instead.
 
 ``--inverse-tone-mapping``
     If set, allows inverse tone mapping (expanding dynamic range). Can be used
@@ -7925,6 +8076,19 @@ them.
     Users on low DPI displays (<= 100) may want to lower this value, while
     users on very high DPI displays ("retina") may want to increase it. (Only
     for ``vo=gpu-next``)
+
+``--hdr-mastering-clip=<0.0..1.0>``
+    Controls soft clipping of source values above the mastering display's peak
+    luminance when the mastering metadata is considered reliable. The effect
+    fades out as the measured scene luminance exceeds the mastering peak.
+    Defaults to 1.0. (``--vo=gpu-next`` only)
+
+``--hdr-film-strength=<0.0..2.0>``
+    Controls the strength of the film-like response during tone mapping. Higher
+    values whiten compressed highlights at the cost of saturation, while lower
+    values preserve their original chromaticity. Values above 1.0 increase the
+    effect further at the risk of clipping highlights. Defaults to 0.3.
+    (``--vo=gpu-next`` only)
 
 ``--use-embedded-icc-profile``
     Load the embedded ICC profile contained in media files such as PNG images.
@@ -8239,8 +8403,12 @@ Video Sync
                         mode, because the player doesn't have to assume anything
                         about how the display behaves. The disadvantage is that
                         it can lead to occasional frame drops or repeats. If
-                        audio is disabled, this uses the system clock. This is
-                        the default mode.
+                        audio is disabled, this uses the system clock. With
+                        presentation feedback, a frame is presented half a
+                        vsync before the vsync nearest its time on a display
+                        with a fixed refresh rate, and at its exact time on a
+                        display that refreshes when a frame is presented (VRR).
+                        This is the default mode.
     :display-resample:  Resample audio to match the video. This mode will also
                         try to adjust audio speed to compensate for other drift.
                         (This means it will play the audio at a different speed
@@ -8576,12 +8744,14 @@ Miscellaneous
 
 ``--metadata-codepage=<codepage>``
     Codepage for various input metadata (default: ``auto``). This affects how
-    file tags, chapter titles, etc. are interpreted. In most cases, this merely
-    evaluates to UTF-8 as non-UTF-8 codepages are obscure.
+    file tags, chapter titles, archive entry names, etc. are interpreted. In
+    most cases, this merely evaluates to UTF-8 as non-UTF-8 codepages are
+    obscure.
 
     See ``--sub-codepage`` option on how codepages are specified and further
     details regarding autodetection and codepage conversion. (The underlying
-    code is the same.)
+    code is the same.) Archive entry names that are valid UTF-8 are never
+    recoded, even with a ``+`` prefix.
 
     Conversion is not applied to metadata that is updated at runtime.
 
@@ -8648,7 +8818,7 @@ Miscellaneous
 
     Registers mpv as a media player on Windows. This includes adding registry
     entries to associate mpv with media files and protocols, as well as enabling
-    autoplay handlers for Blu-ray, DVD, and CD-Audio.
+    autoplay handlers for Blu-ray, DVD, DVD-Audio, and CD-Audio.
 
     Note that the registration is done in-place, so the current mpv.exe path will
     be used. If you move mpv after registering it, you can re-run this command to
@@ -8661,7 +8831,8 @@ Miscellaneous
 
     The list of the file extensions to register, can be controlled with the
     ``--video-exts``, ``--audio-exts``, ``--image-exts``, ``--playlist-exts``
-    and ``--archive-exts`` options.
+    and ``--archive-exts`` options. Disc images (``.iso``) and the ``.ifo``
+    and ``.bdmv`` files of DVD and Blu-ray folders are registered as well.
 
     By default, mpv will be registered for the current user. To register it for
     all users, run mpv as an administrator with this option. However, this is

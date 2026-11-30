@@ -57,7 +57,6 @@ static void print_version(struct mp_log *log)
     mp_print_version(log, true);
 }
 
-extern const struct m_sub_options tv_params_conf;
 extern const struct m_sub_options stream_bluray_conf;
 extern const struct m_sub_options stream_cdda_conf;
 extern const struct m_sub_options stream_dvb_conf;
@@ -894,6 +893,11 @@ static const m_option_t mp_opts[] = {
     {"term-osd", OPT_CHOICE(term_osd,
         {"force", 1}, {"auto", 2}, {"no", 0}), .flags = UPDATE_OSD},
 
+    {"term-show-tracks", OPT_CHOICE(term_show_tracks,
+        {"all", 0}, {"selected", 1}, {"none", 2})},
+    {"term-show-editions", OPT_CHOICE(term_show_editions,
+        {"all", 0}, {"selected", 1}, {"none", 2})},
+
     {"term-osd-bar", OPT_BOOL(term_osd_bar), .flags = UPDATE_OSD},
     {"term-osd-bar-chars", OPT_STRING(term_osd_bar_chars), .flags = UPDATE_OSD},
     {"term-title", OPT_STRING(term_title), .flags = UPDATE_OSD},
@@ -921,8 +925,10 @@ static const m_option_t mp_opts[] = {
 #endif
     {"input-terminal", OPT_BOOL(consolecontrols), .flags = UPDATE_TERM},
 
+#ifndef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
     {"input-ipc-server", OPT_STRING(ipc_path), .flags = M_OPT_FILE},
     {"input-ipc-client", OPT_STRING(ipc_client)},
+#endif
 
     {"screenshot", OPT_SUBSTRUCT(screenshot_image_opts, screenshot_conf)},
     {"screenshot-template", OPT_STRING(screenshot_template)},
@@ -1039,7 +1045,7 @@ static const struct MPOpts mp_default_opts = {
     .lua_load_sub_editor = true,
     .lua_load_sub_list = true,
     .lua_load_commands = true,
-#ifndef _WIN32
+#if !defined(_WIN32) && !HAVE_COCOA
     .lua_load_context_menu = true,
 #endif
 #endif
