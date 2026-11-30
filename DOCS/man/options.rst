@@ -1148,11 +1148,12 @@ Program Behavior
     small ``{…}`` marker that the cursor skips and deleting text keeps.
     ``Ctrl+T`` switches to showing the raw text with all tags.
 
-    ``Alt+K`` (``script-binding sub_editor/mark-review``) appends
+    ``Alt+K`` (``script-binding sub_editor/toggle-review``) adds
     ``[ REVISAR DEPOIS ]`` to the end of the shown line closest to the mouse,
-    so it can be found again later. In the text box, ``Alt+K`` or the
-    "Marcar para revisar" menu item appends it to the edited text and applies
-    the edit. The text is set with the ``review_mark`` script option.
+    so it can be found again later, or removes it if the line already has it.
+    In the text box, ``Alt+K`` or the "Marcar para revisar"/"Desmarcar
+    revisão" menu item does the same to the edited text and applies the edit.
+    The text is set with the ``review_mark`` script option.
 
     Every confirmed edit is saved to ``<name>.edited.<ext>`` next to the
     subtitle file (ASS and SRT). Embedded tracks are first extracted with

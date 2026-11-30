@@ -54,8 +54,9 @@ local opts = {
     -- Save into the external subtitle file itself instead of a .edited copy.
     save_in_place = false,
     ffmpeg_path = "ffmpeg",
-    -- Text appended to a line by Alt+k (script-binding
-    -- sub_editor/mark-review), to find lines to check again later.
+    -- Text added to or removed from the end of a line by Alt+k
+    -- (script-binding sub_editor/toggle-review), to find lines to check
+    -- again later.
     review_mark = "[ REVISAR DEPOIS ]",
 }
 options.read_options(opts, "sub_editor")
@@ -64,7 +65,7 @@ local editor = nil       -- state of the open editor, nil when closed
 local edits = {}         -- confirmed edits not yet written to a file
 local on_edit            -- called with the track after each confirmed edit
 local delete_line        -- deletes the line being edited
-local mark_review_in_editor -- marks the edited line for review and applies it
+local toggle_review_in_editor -- toggles the review mark and applies the edit
 local bg_overlay = mp.create_osd_overlay("ass-events")
 local text_overlay = mp.create_osd_overlay("ass-events")
 local measure_overlay = mp.create_osd_overlay("ass-events")
@@ -131,6 +132,20 @@ end
 
 local function is_continuation(b)
     return b >= 0x80 and b < 0xC0
+end
+
+-- Start and end of the review mark in text, or nil.
+local function has_review_mark(text)
+    return text:find(opts.review_mark, 1, true)
+end
+
+-- Text with the review mark removed if it has it, or appended otherwise.
+local function toggle_review_mark(text)
+    local a, b = has_review_mark(text)
+    if a then
+        return (text:sub(1, a - 1):gsub("%s+$", "")) .. text:sub(b + 1)
+    end
+    return text:gsub("%s+$", "") .. " " .. opts.review_mark
 end
 
 ---------------------------------------------------------------------------
@@ -1157,7 +1172,8 @@ main_menu_items = function()
         end}
     end
     items[#items + 1] = {}
-    items[#items + 1] = {"Marcar para revisar", "Alt+K", mark_review_in_editor}
+    items[#items + 1] = {has_review_mark(editor.text) and "Desmarcar revisão"
+                         or "Marcar para revisar", "Alt+K", toggle_review_in_editor}
     items[#items + 1] = {"Excluir linha", "", function(m)
         show_menu({
             {"Excluir esta linha?", ""},
@@ -1451,18 +1467,10 @@ local function next_event()
     end
 end
 
--- Text with the review mark appended, or nil if it already has it.
-local function with_review_mark(text)
-    if text:find(opts.review_mark, 1, true) then
-        return nil
-    end
-    return text:gsub("%s+$", "") .. " " .. opts.review_mark
-end
-
--- Appends the review mark to the text being edited and applies the edit,
+-- Toggles the review mark of the text being edited and applies the edit,
 -- like Enter.
-mark_review_in_editor = function()
-    editor.text = with_review_mark(editor.text) or editor.text
+toggle_review_in_editor = function()
+    editor.text = toggle_review_mark(editor.text)
     confirm()
 end
 
@@ -1479,7 +1487,7 @@ local bindings = {
         end
     end},
     {"TAB", next_event},
-    {"Alt+k", mark_review_in_editor},
+    {"Alt+k", toggle_review_in_editor},
     {"BS", function() backspace(false) end},
     {"Ctrl+BS", function() backspace(true) end},
     {"DEL", function() delete_forward(false) end},
@@ -1752,11 +1760,11 @@ local function event_near_mouse(events)
     return best or preferred_event(events)
 end
 
--- Appends the review mark to the line closest to the mouse without opening
+-- Toggles the review mark of the line closest to the mouse without opening
 -- the editor.
-mp.add_key_binding("Alt+k", "mark-review", function()
+mp.add_key_binding("Alt+k", "toggle-review", function()
     if editor then
-        mark_review_in_editor()
+        toggle_review_in_editor()
         return
     end
     local events = current_events()
@@ -1765,13 +1773,8 @@ mp.add_key_binding("Alt+k", "mark-review", function()
         return
     end
     local ev = events[event_near_mouse(events)]
-    local text = with_review_mark(ev.text)
-    if not text then
-        mp.osd_message("A linha já está marcada para revisar.")
-        return
-    end
     local track = mp.get_property_native("current-tracks/sub")
-    if apply_edit(ev, text, nil, track) then
+    if apply_edit(ev, toggle_review_mark(ev.text), nil, track) then
         on_edit(track)
     end
 end)

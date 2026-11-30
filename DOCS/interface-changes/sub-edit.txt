@@ -7,4 +7,4 @@ change default bindings: `a`/`d` seek to the previous/next subtitle, deinterlace
 change `osc-scalewindowed` and `osc-scalefullscreen` defaults to 0.8
 add `style` to the `sub-lines` and `secondary-sub-lines` properties
 add a style filter to `sub_list.lua` (`hidden_styles` script option)
-add `Alt+k` (`sub_editor/mark-review`) to append a review mark to the subtitle line closest to the mouse
+add `Alt+k` (`sub_editor/toggle-review`) to add or remove a review mark on the subtitle line closest to the mouse
