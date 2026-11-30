@@ -37,7 +37,7 @@ step=${1:-all}
 FFMPEG_URL=${FFMPEG_URL:-https://github.com/FFmpeg/FFmpeg.git}
 FFMPEG_REF=${FFMPEG_REF:-d97584959417519597a24c8fdd13dc4b9af1a876}
 LIBPLACEBO_URL=${LIBPLACEBO_URL:-https://github.com/haasn/libplacebo.git}
-LIBPLACEBO_REF=${LIBPLACEBO_REF:-c42968d8616a1d1c8ad5f4f1a8d6f5a9cb396e56}
+LIBPLACEBO_REF=${LIBPLACEBO_REF:-275f7dea27924cdd34ab2e6c20e448b6bc4fab65}
 
 UCRT=$(cygpath -m "$MINGW_PREFIX")
 
@@ -136,7 +136,7 @@ build_libplacebo() {
 check_imports() {
     local others
     others=$(objdump -p "$1" | sed -n 's/^\s*DLL Name: //p' | grep -viE \
-        '^(api-ms-win-.*|kernel32|user32|gdi32|advapi32|shell32|ole32|oleaut32|opengl32|ws2_32|crypt32|secur32|bcrypt|bcryptprimitives|ncrypt|ntdll|dwmapi|uxtheme|version|shlwapi|shcore|imm32|iphlpapi|rpcrt4|userenv|usp10|wldap32|avicap32|avrt|dwrite)\.dll$' || true)
+        '^(api-ms-win-.*|kernel32|user32|gdi32|advapi32|shell32|ole32|oleaut32|opengl32|ws2_32|crypt32|secur32|bcrypt|bcryptprimitives|ncrypt|ntdll|dwmapi|uxtheme|version|shlwapi|shcore|imm32|iphlpapi|rpcrt4|userenv|usp10|wldap32|avicap32|avrt|dwrite|winmm)\.dll$' || true)
     if [ -n "$others" ]; then
         echo "$1 depends on non-system DLLs:" >&2
         echo "$others" >&2
