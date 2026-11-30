@@ -78,6 +78,7 @@ struct attachment_list {
 
 struct sub_line {
     char *text;
+    char *style; // ASS style name, or NULL
     double start;
     double end;
 };

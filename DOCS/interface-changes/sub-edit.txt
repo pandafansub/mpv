@@ -5,3 +5,4 @@ add `SHIFT_TAP`, `CTRL_TAP` and `ALT_TAP` keys for a modifier pressed and releas
 combine dead keys with the next key while text input is active (win32)
 change default bindings: `a`/`d` seek to the previous/next subtitle, deinterlace moves to `D`
 change `osc-scalewindowed` and `osc-scalefullscreen` defaults to 0.8
+add `style` to the `sub-lines` and `secondary-sub-lines` properties

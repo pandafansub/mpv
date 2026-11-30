@@ -156,6 +156,11 @@ if get_option('libmpv')
                      include_directories: incdir, dependencies: libmpv_dep)
     test('libmpv-test-options', exe, suite: 'libmpv')
 
+    exe = executable('libmpv-test-sub-lines', 'libmpv_test_sub_lines.c',
+                     include_directories: incdir, dependencies: libmpv_dep)
+    test('libmpv-test-sub-lines', exe, suite: 'libmpv',
+         args: [file, join_paths(source_root, 'test', 'samples', 'styles.ass')])
+
     exe = executable('libmpv-test-aes-ctr', 'libmpv_test_aes_ctr.c',
                      include_directories: incdir,
                      dependencies: [libmpv_dep, libavutil])

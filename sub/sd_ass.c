@@ -1300,6 +1300,9 @@ static struct sub_lines *get_lines(struct sd *sd)
                          ? MP_NOPTS_VALUE
                          : (event->Start + event->Duration) / 1000.0,
         };
+        if (event->Style >= 0 && event->Style < track->n_styles &&
+            track->styles[event->Style].Name)
+            line.style = talloc_strdup(res, track->styles[event->Style].Name);
         MP_TARRAY_APPEND(res, res->entries, res->num_entries, line);
     }
 

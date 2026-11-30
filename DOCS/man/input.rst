@@ -3459,10 +3459,12 @@ Property list
                 "text"  MPV_FORMAT_STRING
                 "start" MPV_FORMAT_DOUBLE
                 "end"   MPV_FORMAT_DOUBLE
+                "style" MPV_FORMAT_STRING
 
     ASS tags are stripped from ``text``.
 
-    ``end`` is absent if unknown.
+    ``end`` is absent if unknown. ``style`` is the name of the ASS style of
+    the line, if known.
 
 ``secondary-sub-lines``
     Same as ``sub-lines``, but for the secondary subtitles.
