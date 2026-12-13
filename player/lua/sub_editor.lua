@@ -198,8 +198,10 @@ end
 
 local function measure(ass, w, h)
     measure_overlay.res_x, measure_overlay.res_y = w, h
-    -- The trailing "|" keeps libass from ignoring trailing whitespace.
-    local base = "{\\an7\\pos(0,0)\\bord0\\shad0\\fn" .. font_name() ..
+    -- The trailing "|" keeps libass from ignoring trailing whitespace. \q2
+    -- keeps it from wrapping text wider than the screen, which would make it
+    -- seem to fit.
+    local base = "{\\an7\\pos(0,0)\\q2\\bord0\\shad0\\fn" .. font_name() ..
                  "\\fs" .. editor.fs .. "}"
     measure_overlay.data = base .. ass .. "|"
     local r1 = measure_overlay:update()
@@ -228,9 +230,13 @@ local function split_lines(text)
     return lines
 end
 
+-- A line wrapped inside a word (joined) ends where the next one starts; that
+-- position belongs to the next line.
 local function line_of_cursor(lines, cursor)
     for i, l in ipairs(lines) do
-        if cursor >= l.first and cursor <= l.last then
+        if cursor >= l.first and
+           (cursor < l.last or cursor == l.last and not l.joined)
+        then
             return i
         end
     end
@@ -575,6 +581,8 @@ end
 ---------------------------------------------------------------------------
 -- Rendering
 
+local visual_lines -- defined after the cursor movement functions it uses
+
 local function selection_range()
     if not editor.anchor or editor.anchor == editor.cursor then
         return nil
@@ -599,12 +607,14 @@ local function cursor_glyph()
            base_style() .. fmt .. "}"
 end
 
--- Renders the text between byte positions [a, b), marking the selection and
--- the cursor.
-local function render_range(a, b)
+-- Renders the text between byte positions [a, b), marking the selection and,
+-- if with_cursor is set, the cursor. Only the line of the cursor draws it, as
+-- a line wrapped inside a word ends where the next one starts.
+local function render_range(a, b, with_cursor)
     local sel_a, sel_b = selection_range()
     local cuts = {a, b}
-    for _, p in pairs({sel_a or false, sel_b or false, editor.cursor}) do
+    for _, p in pairs({sel_a or false, sel_b or false,
+                       with_cursor and editor.cursor or false}) do
         if p and p > a and p < b then
             cuts[#cuts + 1] = p
         end
@@ -618,7 +628,7 @@ local function render_range(a, b)
     local cursor_drawn = false
     for i = 1, #cuts - 1 do
         local s, e = cuts[i], cuts[i + 1]
-        if s == editor.cursor and not cursor_drawn then
+        if with_cursor and s == editor.cursor and not cursor_drawn then
             out[#out + 1] = cursor_glyph()
             cursor_drawn = true
         end
@@ -631,7 +641,7 @@ local function render_range(a, b)
             end
         end
     end
-    if editor.cursor == b and not cursor_drawn then
+    if with_cursor and editor.cursor == b and not cursor_drawn then
         out[#out + 1] = cursor_glyph()
     end
     return table.concat(out)
@@ -648,9 +658,6 @@ local function render()
     editor.w, editor.h = w, h
     editor.fs = font_size(h)
     editor.line_h = editor.fs * 1.25
-
-    local lines = split_lines(editor.text)
-    editor.lines = lines
 
     local pad = opts.padding * sub_scale(h)
     local hint_fs = editor.fs * 0.55
@@ -672,8 +679,10 @@ local function render()
     local right = w * (1 - mp.get_property_native("video-margin-ratio-right", 0))
     local limit = right - pad * 4
 
-    -- Widest line (or the hint) determines the box width. The hint shrinks
-    -- if it doesn't fit.
+    -- Widest line (or the hint) determines the box width. Lines wider than
+    -- the limit are wrapped, and the hint shrinks if it doesn't fit.
+    editor.wrap_w = limit
+    local lines = visual_lines()
     local hint_w = measure("{\\fs" .. hint_fs .. "}" .. ass_escape(hint), w, h)
     if hint_w > limit then
         hint_fs = hint_fs * limit / hint_w
@@ -681,7 +690,6 @@ local function render()
     end
     local max_w = hint_w
     for _, l in ipairs(lines) do
-        l.width = measure(display_prefix(l.first) .. display(l.first, l.last), w, h)
         max_w = math.max(max_w, l.width)
     end
     max_w = math.min(max_w, limit)
@@ -730,10 +738,12 @@ local function render()
         cx, top + pad * 0.5, font_name(), hint_fs,
         color_to_ass(opts.hint_color), ass_escape(hint))
 
+    local cursor_line = line_of_cursor(lines, editor.cursor)
     for i, l in ipairs(lines) do
         out[#out + 1] = string.format("{\\an8\\pos(%g,%g)\\q2%s}%s%s", cx,
             editor.text_top + (i - 1) * editor.line_h, base_style(),
-            display_prefix(l.first), render_range(l.first, l.last))
+            display_prefix(l.first),
+            render_range(l.first, l.last, i == cursor_line))
     end
     text_overlay.res_x, text_overlay.res_y = w, h
     text_overlay.data = table.concat(out, "\n")
@@ -788,6 +798,89 @@ local function next_pos(pos)
         return normalize(#text)
     end
     return normalize(raw_next(text, p))
+end
+
+-- Largest k in [lo, hi] for which fits(k) holds, given that fits stays false
+-- once it is false. nil if fits(lo) is false.
+local function last_fitting(lo, hi, fits)
+    if lo > hi or not fits(lo) then
+        return nil
+    end
+    while lo < hi do
+        local mid = math.ceil((lo + hi) / 2)
+        if fits(mid) then
+            lo = mid
+        else
+            hi = mid - 1
+        end
+    end
+    return lo
+end
+
+-- Cursor positions from first up to last.
+local function line_positions(first, last)
+    local pos = {normalize(first)}
+    while pos[#pos] < last do
+        local q = next_pos(pos[#pos])
+        if q == pos[#pos] or q > last then
+            break
+        end
+        pos[#pos + 1] = q
+    end
+    return pos
+end
+
+-- The lines shown in the box: the text is split at "\N" tokens, and lines
+-- wider than editor.wrap_w are wrapped after the last space that fits, or
+-- inside a word that doesn't fit alone (a joined line). The space at a wrap
+-- isn't shown, like in word processors. Each line records the cursor
+-- positions [first, last] it spans and its width. The layout is cached until
+-- the text or its parameters change.
+visual_lines = function()
+    local key = table.concat({editor.text, tostring(show_tags), editor.fs,
+                              editor.wrap_w, font_name(), editor.style}, "\0")
+    if editor.layout_key == key then
+        return editor.lines
+    end
+    local function width(a, b)
+        return measure(display_prefix(a) .. display(a, b), editor.w, editor.h)
+    end
+
+    local lines = {}
+    for _, l in ipairs(split_lines(editor.text)) do
+        local start = l.first
+        local w = width(start, l.last)
+        local pos = w > editor.wrap_w and line_positions(l.first, l.last) or {}
+        local i = 1 -- index of start in pos
+        while w > editor.wrap_w and i < #pos do
+            local fit = last_fitting(i + 1, #pos, function(k)
+                return width(start, pos[k]) <= editor.wrap_w
+            end) or i + 1
+            -- Last space that fits, not at the start of the line.
+            local brk
+            for k = math.min(fit + 1, #pos), i + 2, -1 do
+                if editor.text:byte(pos[k]) == 32 then
+                    brk = k
+                    break
+                end
+            end
+            local last = brk and pos[brk - 1] or pos[fit]
+            lines[#lines + 1] = {first = start, last = last,
+                                 width = width(start, last), joined = not brk}
+            i = brk or fit
+            start = pos[i]
+            w = width(start, l.last)
+        end
+        lines[#lines + 1] = {first = start, last = l.last, width = w}
+    end
+    editor.layout_key, editor.lines = key, lines
+    return lines
+end
+
+-- Last cursor position on line l: before its last character if the line is
+-- joined to the next, as its end is the start of the next line.
+local function line_end(l)
+    return l.joined and prev_pos(l.last) or l.last
 end
 
 local function is_word_char(c)
@@ -936,7 +1029,7 @@ local function delete_forward(word)
 end
 
 local function vertical_move(dir, extend)
-    local lines = split_lines(editor.text)
+    local lines = visual_lines()
     local i = line_of_cursor(lines, editor.cursor)
     local j = i + dir
     if j < 1 then
@@ -954,7 +1047,7 @@ local function vertical_move(dir, extend)
         return true
     end)
     local p = move_while(normalize(lines[j].first), next_pos, function(q)
-        if col <= 0 or q >= lines[j].last then
+        if col <= 0 or q >= line_end(lines[j]) then
             return false
         end
         col = col - 1
@@ -964,9 +1057,9 @@ local function vertical_move(dir, extend)
 end
 
 local function line_home_end(to_end, extend)
-    local lines = split_lines(editor.text)
+    local lines = visual_lines()
     local l = lines[line_of_cursor(lines, editor.cursor)]
-    move_to(to_end and l.last or l.first, extend)
+    move_to(to_end and line_end(l) or l.first, extend)
 end
 
 local function undo()
@@ -1020,32 +1113,25 @@ end
 
 -- Byte position closest to OSD coordinates x, y.
 local function pos_from_mouse(x, y)
-    local lines = split_lines(editor.text)
+    local lines = visual_lines()
     local i = math.floor((y - editor.text_top) / editor.line_h) + 1
     i = math.max(1, math.min(#lines, i))
     local l = lines[i]
     local prefix = display_prefix(l.first)
-    local width = measure(prefix .. display(l.first, l.last), editor.w, editor.h)
-    local rel = x - (editor.cx - width / 2)
-    local first = normalize(l.first)
+    local rel = x - (editor.cx - l.width / 2)
+    local pos = line_positions(l.first, line_end(l))
     if rel <= 0 then
-        return first
+        return pos[1]
     end
-    local prev_p, prev_w = first, 0
-    local p = first
-    while p < l.last do
-        local q = next_pos(p)
-        if q == p then
-            break
-        end
-        p = q
-        local pw = measure(prefix .. display(l.first, p), editor.w, editor.h)
+    local prev_w = 0
+    for k = 2, #pos do
+        local pw = measure(prefix .. display(l.first, pos[k]), editor.w, editor.h)
         if pw >= rel then
-            return (rel - prev_w < pw - rel) and prev_p or p
+            return (rel - prev_w < pw - rel) and pos[k - 1] or pos[k]
         end
-        prev_p, prev_w = p, pw
+        prev_w = pw
     end
-    return normalize(l.last)
+    return pos[#pos]
 end
 
 local function mouse_xy()
